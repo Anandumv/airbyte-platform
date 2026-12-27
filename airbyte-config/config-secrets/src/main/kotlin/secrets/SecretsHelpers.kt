@@ -50,6 +50,12 @@ object SecretsHelpers {
   private const val COORDINATE_FIELD = "_secret"
   private const val SECRET_STORAGE_ID_FIELD = "_secret_storage_id"
   private const val SECRET_REF_ID_FIELD = "_secret_reference_id"
+  private const val SECRET_PLACEHOLDER = "secret_placeholder"
+  private const val REF_KEYWORD = "\$ref"
+  private const val PROPERTIES_KEYWORD = "properties"
+  private const val ITEMS_KEYWORD = "items"
+  private val COMPOSITE_KEYWORDS = listOf("oneOf", "anyOf", "allOf")
+  private val PLACEHOLDER_VALUE_CONSTRAINTS = listOf("pattern", "format", "minLength", "maxLength", "enum", "const")
 
   // The prefix used to recognize secret references in a config. End users can use this prefix to
   // specify a coordinate to a secret in their configured secret storage.
@@ -814,11 +820,114 @@ object SecretsHelpers {
         getExpandedPaths(configCopy, path).forEach { expandedPath ->
           val nodeAtPath = JsonPaths.getSingleValue(configCopy, expandedPath)
           if (nodeAtPath.isPresent && nodeAtPath.get().isObject) {
-            configCopy = Jsons.clone(JsonPaths.replaceAtString(configCopy, expandedPath, "secret_placeholder"))
+            configCopy = Jsons.clone(JsonPaths.replaceAtString(configCopy, expandedPath, SECRET_PLACEHOLDER))
           }
         }
       }
       return configCopy
+    }
+
+    /**
+     * Returns a spec that can validate [config] after secret objects have been replaced with
+     * [SECRET_PLACEHOLDER]. The dummy value satisfies `type: string` but fails value constraints
+     * such as `pattern` or `minLength`. Those constraints are dropped only for secret fields whose
+     * current value is still the placeholder, so a newly supplied secret is still fully validated.
+     *
+     * If no placeholder secrets need relaxed constraints, the original [spec] is returned.
+     */
+    fun specForConfigWithSecretPlaceholders(
+      spec: JsonNode,
+      config: JsonNode,
+    ): JsonNode {
+      val specCopy = Jsons.clone(spec)
+      return if (relaxPlaceholderSecretConstraints(specCopy, specCopy, config)) specCopy else spec
+    }
+
+    private fun relaxPlaceholderSecretConstraints(
+      schemaNode: JsonNode,
+      specRoot: JsonNode,
+      configNode: JsonNode?,
+    ): Boolean {
+      if (schemaNode !is ObjectNode) {
+        return false
+      }
+
+      var changed = false
+      if (schemaNode.has(REF_KEYWORD)) {
+        val resolved = resolveSchemaRef(schemaNode, specRoot)
+        if (resolved is ObjectNode && resolved !== schemaNode) {
+          if (isSecretSchema(resolved) && isSecretPlaceholder(configNode)) {
+            val relaxed = Jsons.clone(resolved) as ObjectNode
+            stripPlaceholderValueConstraints(relaxed)
+            schemaNode.removeAll()
+            schemaNode.setAll<JsonNode>(relaxed)
+            return true
+          }
+          return relaxPlaceholderSecretConstraints(resolved, specRoot, configNode)
+        }
+      }
+
+      if (isSecretSchema(schemaNode) && isSecretPlaceholder(configNode)) {
+        changed = stripPlaceholderValueConstraints(schemaNode) || changed
+      }
+
+      val properties = schemaNode.get(PROPERTIES_KEYWORD)
+      if (properties is ObjectNode) {
+        properties.fields().forEach { (name, childSchema) ->
+          changed = relaxPlaceholderSecretConstraints(childSchema, specRoot, configNode?.get(name)) || changed
+        }
+      }
+
+      val items = schemaNode.get(ITEMS_KEYWORD)
+      if (items != null) {
+        if (configNode != null && configNode.isArray) {
+          configNode.forEach { item ->
+            changed = relaxPlaceholderSecretConstraints(items, specRoot, item) || changed
+          }
+        } else {
+          changed = relaxPlaceholderSecretConstraints(items, specRoot, null) || changed
+        }
+      }
+
+      COMPOSITE_KEYWORDS.forEach { keyword ->
+        schemaNode.get(keyword)?.forEach { option ->
+          changed = relaxPlaceholderSecretConstraints(option, specRoot, configNode) || changed
+        }
+      }
+
+      return changed
+    }
+
+    private fun resolveSchemaRef(
+      schemaNode: JsonNode,
+      specRoot: JsonNode,
+    ): JsonNode {
+      val ref = schemaNode.get(REF_KEYWORD)?.asText() ?: return schemaNode
+      if (!ref.startsWith("#/")) {
+        return schemaNode
+      }
+      var resolved: JsonNode = specRoot
+      ref.removePrefix("#/").split("/").forEach { rawSegment ->
+        val segment = rawSegment.replace("~1", "/").replace("~0", "~")
+        resolved = resolved.path(segment)
+      }
+      return if (resolved.isMissingNode) schemaNode else resolved
+    }
+
+    private fun isSecretSchema(schemaNode: JsonNode): Boolean = schemaNode.has(AirbyteSecretConstants.AIRBYTE_SECRET_FIELD)
+
+    private fun isSecretPlaceholder(configNode: JsonNode?): Boolean =
+      configNode != null && configNode.isTextual && configNode.asText() == SECRET_PLACEHOLDER
+
+    private fun stripPlaceholderValueConstraints(schemaNode: ObjectNode): Boolean {
+      var changed = false
+      PLACEHOLDER_VALUE_CONSTRAINTS.forEach { keyword ->
+        if (schemaNode.has(keyword)) {
+          schemaNode.remove(keyword)
+          changed = true
+        }
+      }
+      return changed
     }
   }
 

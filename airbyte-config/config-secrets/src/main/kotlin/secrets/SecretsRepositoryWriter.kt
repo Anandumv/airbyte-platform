@@ -228,10 +228,15 @@ open class SecretsRepositoryWriter(
         fullConfig.originalConfig,
         spec,
       )
+    val specForValidation =
+      SecretsHelpers.SecretReferenceHelpers.specForConfigWithSecretPlaceholders(
+        spec,
+        configWithSecretPlaceholders,
+      )
     if (validateAsPartial) {
-      validator.ensurePartial(spec, configWithSecretPlaceholders)
+      validator.ensurePartial(specForValidation, configWithSecretPlaceholders)
     } else {
-      validator.ensure(spec, configWithSecretPlaceholders)
+      validator.ensure(specForValidation, configWithSecretPlaceholders)
     }
 
     val updatedSplitConfig: SplitSecretConfig =

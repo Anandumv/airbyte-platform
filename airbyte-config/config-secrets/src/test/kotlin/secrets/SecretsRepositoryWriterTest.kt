@@ -10,6 +10,7 @@ import io.airbyte.commons.json.Jsons
 import io.airbyte.config.DestinationConnection
 import io.airbyte.config.SourceConnection
 import io.airbyte.config.secrets.SecretCoordinate.AirbyteManagedSecretCoordinate
+import io.airbyte.config.secrets.SecretsHelpers.SecretReferenceHelpers
 import io.airbyte.config.secrets.hydration.RealSecretsHydrator
 import io.airbyte.metrics.MetricAttribute
 import io.airbyte.metrics.MetricClient
@@ -105,6 +106,75 @@ internal class SecretsRepositoryWriterTest {
         )
 
       assertEquals(partialConfig, persistedConfig)
+    }
+
+    @Test
+    fun `update keeps an unchanged patterned secret URL`() {
+      val spec =
+        Jsons.deserialize(
+          """
+          {
+            "type": "object",
+            "required": ["url"],
+            "properties": {
+              "url": { "type": "string", "airbyte_secret": true, "pattern": "^https?://.*" }
+            }
+          }
+          """.trimIndent(),
+        )
+      val original = Jsons.deserialize("""{ "url": "https://example.invalid/feed" }""")
+      val persisted =
+        secretsRepositoryWriter.createFromConfig(
+          WORKSPACE_ID,
+          SecretReferenceHelpers.processConfigSecrets(original, spec, null),
+          secretPersistence,
+        )
+
+      val saved =
+        secretsRepositoryWriter.updateFromConfig(
+          WORKSPACE_ID,
+          buildConfigWithSecretRefsJava(persisted),
+          ConfigWithProcessedSecrets(persisted, emptyMap()),
+          spec,
+          secretPersistence,
+        )
+      val hydrated = secretsRepositoryReader.hydrateConfigFromDefaultSecretPersistence(saved)
+
+      assertEquals("https://example.invalid/feed", hydrated!!["url"].asText())
+    }
+
+    @Test
+    fun `update still rejects a newly supplied secret URL that fails the pattern`() {
+      val spec =
+        Jsons.deserialize(
+          """
+          {
+            "type": "object",
+            "required": ["url"],
+            "properties": {
+              "url": { "type": "string", "airbyte_secret": true, "pattern": "^https?://.*" }
+            }
+          }
+          """.trimIndent(),
+        )
+      val original = Jsons.deserialize("""{ "url": "https://example.invalid/feed" }""")
+      val persisted =
+        secretsRepositoryWriter.createFromConfig(
+          WORKSPACE_ID,
+          SecretReferenceHelpers.processConfigSecrets(original, spec, null),
+          secretPersistence,
+        )
+      val invalidUpdate = Jsons.deserialize("""{ "url": "not-a-url" }""")
+
+      Assertions.assertThrows(JsonValidationException::class.java) {
+        secretsRepositoryWriter.updateFromConfig(
+          WORKSPACE_ID,
+          buildConfigWithSecretRefsJava(persisted),
+          SecretReferenceHelpers.processConfigSecrets(invalidUpdate, spec, null),
+          spec,
+          secretPersistence,
+        )
+      }
     }
 
     @Test

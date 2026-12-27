@@ -87,6 +87,7 @@ import io.airbyte.protocol.models.v0.CatalogHelpers
 import io.airbyte.protocol.models.v0.ConnectorSpecification
 import io.airbyte.protocol.models.v0.Field
 import io.airbyte.validation.json.JsonSchemaValidator
+import io.airbyte.validation.json.JsonValidationException
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.slot
@@ -748,6 +749,239 @@ internal class SourceHandlerTest {
       verify { validator.ensurePartial(sourceDefinitionSpecificationRead.connectionSpecification!!, newConfiguration) }
     } else {
       verify { validator.ensure(sourceDefinitionSpecificationRead.connectionSpecification!!, newConfiguration) }
+    }
+  }
+
+  @Test
+  fun `partial source update keeps an unchanged patterned secret URL`() {
+    val patternedSpec =
+      ConnectorSpecification()
+        .withConnectionSpecification(
+          jsonNode(
+            mapOf(
+              "type" to "object",
+              "required" to listOf("url"),
+              "properties" to
+                mapOf(
+                  "url" to
+                    mapOf(
+                      "type" to "string",
+                      "airbyte_secret" to true,
+                      "pattern" to "^https?://.*",
+                    ),
+                ),
+            ),
+          ),
+        )
+    val persistedConfig =
+      jsonNode(
+        mapOf(
+          "url" to mapOf("_secret" to "airbyte_workspace_secret_v1"),
+        ),
+      )
+    sourceConnection.configuration = persistedConfig
+    sourceDefinitionVersion.spec = patternedSpec
+    sourceDefinitionSpecificationRead =
+      sourceDefinitionSpecificationRead.copy(connectionSpecification = patternedSpec.connectionSpecification)
+
+    val updatedSource =
+      clone(sourceConnection)
+        .withName("repro-renamed")
+        .withConfiguration(persistedConfig)
+        .withTombstone(false)
+        .withIsDraft(false)
+
+    val handlerWithRealValidator =
+      SourceHandler(
+        catalogService = catalogService,
+        secretsRepositoryReader = secretsRepositoryReader,
+        validator = JsonSchemaValidator(),
+        connectionsHandler = connectionsHandler,
+        uuidGenerator = uuidGenerator,
+        secretsProcessor = secretsProcessor,
+        configurationUpdate = configurationUpdate,
+        oAuthConfigSupplier = oAuthConfigSupplier,
+        actorDefinitionVersionHelper = actorDefinitionVersionHelper,
+        sourceService = sourceService,
+        workspaceService = workspaceService,
+        workspaceHelper = workspaceHelper,
+        secretPersistenceService = secretPersistenceService,
+        actorDefinitionHandlerHelper = actorDefinitionHandlerHelper,
+        actorDefinitionVersionUpdater = actorDefinitionVersionUpdater,
+        licenseEntitlementChecker = licenseEntitlementChecker,
+        connectorConfigEntitlementService = connectorConfigEntitlementService,
+        catalogConverter = catalogConverter,
+        apiPojoConverters = apiPojoConverters,
+        airbyteEdition = Configs.AirbyteEdition.COMMUNITY,
+        secretsRepositoryWriter = secretsRepositoryWriter,
+        secretStorageService = secretStorageService,
+        secretReferenceService = secretReferenceService,
+        currentUserService = currentUserService,
+      )
+
+    every { configurationUpdate.partialSource(sourceConnection.sourceId, "repro-renamed", jsonNode(emptyMap<String, Any>())) } returns updatedSource
+    every { sourceService.getSourceConnection(sourceConnection.sourceId) } returns sourceConnection andThen updatedSource
+    every { sourceService.getStandardSourceDefinition(sourceConnection.sourceDefinitionId) } returns standardSourceDefinition
+    every {
+      actorDefinitionVersionHelper.getSourceVersion(
+        standardSourceDefinition,
+        sourceConnection.workspaceId,
+        sourceConnection.sourceId,
+      )
+    } returns sourceDefinitionVersion
+    every {
+      actorDefinitionVersionHelper.getSourceVersionWithOverrideStatus(
+        standardSourceDefinition,
+        sourceConnection.workspaceId,
+        sourceConnection.sourceId,
+      )
+    } returns sourceDefinitionVersionWithOverrideStatus
+    every { sourceService.getSourceConnectionIfExists(sourceConnection.sourceId) } returns Optional.of(sourceConnection)
+    every { currentUserService.getCurrentUserIdIfExists() } returns Optional.empty()
+    every {
+      oAuthConfigSupplier.maskSourceOAuthParameters(
+        sourceConnection.sourceDefinitionId,
+        sourceConnection.workspaceId,
+        persistedConfig,
+        patternedSpec,
+      )
+    } returns persistedConfig
+
+    val secretStorage = mockk<SecretStorage>()
+    val secretStorageId = SecretStorageId(UUID.randomUUID())
+    every { secretStorage.id } returns secretStorageId
+    every { secretStorageService.getByWorkspaceId(WorkspaceId(sourceConnection.workspaceId)) } returns secretStorage
+
+    val previousConfigWithRefs = buildConfigWithSecretRefsJava(persistedConfig)
+    every {
+      secretReferenceService.getConfigWithSecretReferences(
+        ActorId(sourceConnection.sourceId),
+        persistedConfig,
+        WorkspaceId(sourceConnection.workspaceId),
+      )
+    } returns previousConfigWithRefs
+    every {
+      secretsRepositoryWriter.updateFromConfig(
+        sourceConnection.workspaceId,
+        previousConfigWithRefs,
+        any(),
+        patternedSpec.connectionSpecification,
+        secretPersistence,
+        false,
+      )
+    } returns persistedConfig
+    every {
+      secretReferenceService.createAndInsertSecretReferencesWithStorageId(
+        any(),
+        ActorId(sourceConnection.sourceId),
+        secretStorageId,
+        any(),
+      )
+    } returns SecretReferenceHelpers.ConfigWithSecretReferenceIdsInjected(persistedConfig)
+    every {
+      secretsProcessor.prepareSecretsForOutput(
+        persistedConfig,
+        patternedSpec.connectionSpecification,
+      )
+    } returns jsonNode(mapOf("url" to "**********"))
+    every { actorDefinitionHandlerHelper.getVersionBreakingChanges(any()) } returns Optional.empty()
+
+    val actualSourceRead =
+      handlerWithRealValidator.partialUpdateSource(
+        PartialSourceUpdate(
+          sourceId = sourceConnection.sourceId,
+          name = "repro-renamed",
+          connectionConfiguration = jsonNode(emptyMap<String, Any>()),
+        ),
+      )
+
+    Assertions.assertEquals("repro-renamed", actualSourceRead.name)
+    Assertions.assertEquals("**********", actualSourceRead.connectionConfiguration["url"].asText())
+  }
+
+  @Test
+  fun `partial source update still rejects a newly supplied secret URL that fails the pattern`() {
+    val patternedSpec =
+      ConnectorSpecification()
+        .withConnectionSpecification(
+          jsonNode(
+            mapOf(
+              "type" to "object",
+              "required" to listOf("url"),
+              "properties" to
+                mapOf(
+                  "url" to
+                    mapOf(
+                      "type" to "string",
+                      "airbyte_secret" to true,
+                      "pattern" to "^https?://.*",
+                    ),
+                ),
+            ),
+          ),
+        )
+    val persistedConfig =
+      jsonNode(
+        mapOf(
+          "url" to mapOf("_secret" to "airbyte_workspace_secret_v1"),
+        ),
+      )
+    val invalidUpdate = jsonNode(mapOf("url" to "not-a-url"))
+    sourceConnection.configuration = persistedConfig
+    sourceDefinitionVersion.spec = patternedSpec
+
+    val updatedSource =
+      clone(sourceConnection)
+        .withConfiguration(invalidUpdate)
+        .withTombstone(false)
+        .withIsDraft(false)
+
+    val handlerWithRealValidator =
+      SourceHandler(
+        catalogService = catalogService,
+        secretsRepositoryReader = secretsRepositoryReader,
+        validator = JsonSchemaValidator(),
+        connectionsHandler = connectionsHandler,
+        uuidGenerator = uuidGenerator,
+        secretsProcessor = secretsProcessor,
+        configurationUpdate = configurationUpdate,
+        oAuthConfigSupplier = oAuthConfigSupplier,
+        actorDefinitionVersionHelper = actorDefinitionVersionHelper,
+        sourceService = sourceService,
+        workspaceService = workspaceService,
+        workspaceHelper = workspaceHelper,
+        secretPersistenceService = secretPersistenceService,
+        actorDefinitionHandlerHelper = actorDefinitionHandlerHelper,
+        actorDefinitionVersionUpdater = actorDefinitionVersionUpdater,
+        licenseEntitlementChecker = licenseEntitlementChecker,
+        connectorConfigEntitlementService = connectorConfigEntitlementService,
+        catalogConverter = catalogConverter,
+        apiPojoConverters = apiPojoConverters,
+        airbyteEdition = Configs.AirbyteEdition.COMMUNITY,
+        secretsRepositoryWriter = secretsRepositoryWriter,
+        secretStorageService = secretStorageService,
+        secretReferenceService = secretReferenceService,
+        currentUserService = currentUserService,
+      )
+
+    every { configurationUpdate.partialSource(sourceConnection.sourceId, null, invalidUpdate) } returns updatedSource
+    every { sourceService.getSourceConnection(sourceConnection.sourceId) } returns sourceConnection
+    every { sourceService.getStandardSourceDefinition(sourceConnection.sourceDefinitionId) } returns standardSourceDefinition
+    every {
+      actorDefinitionVersionHelper.getSourceVersion(
+        standardSourceDefinition,
+        sourceConnection.workspaceId,
+        sourceConnection.sourceId,
+      )
+    } returns sourceDefinitionVersion
+
+    Assertions.assertThrows(JsonValidationException::class.java) {
+      handlerWithRealValidator.partialUpdateSource(
+        PartialSourceUpdate(
+          sourceId = sourceConnection.sourceId,
+          connectionConfiguration = invalidUpdate,
+        ),
+      )
     }
   }
 
