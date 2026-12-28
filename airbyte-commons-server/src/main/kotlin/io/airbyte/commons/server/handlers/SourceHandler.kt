@@ -53,6 +53,7 @@ import io.airbyte.config.secrets.JsonSecretsProcessor
 import io.airbyte.config.secrets.SecretCoordinate.Companion.fromFullCoordinate
 import io.airbyte.config.secrets.SecretsHelpers.SecretReferenceHelpers.configWithTextualSecretPlaceholders
 import io.airbyte.config.secrets.SecretsHelpers.SecretReferenceHelpers.processConfigSecrets
+import io.airbyte.config.secrets.SecretsHelpers.SecretReferenceHelpers.specForConfigWithSecretPlaceholders
 import io.airbyte.config.secrets.SecretsRepositoryReader
 import io.airbyte.config.secrets.SecretsRepositoryWriter
 import io.airbyte.config.secrets.toInlined
@@ -651,10 +652,11 @@ class SourceHandler
             )
           }.orElse(updatedSourceConfigWithSecretPlaceholders)
 
+      val specForValidation = specForConfigWithSecretPlaceholders(spec.connectionSpecification, mergedConfig)
       if (updatedSource.isDraft == true) {
-        validator.ensurePartial(spec.connectionSpecification, mergedConfig)
+        validator.ensurePartial(specForValidation, mergedConfig)
       } else {
-        validateSource(spec, mergedConfig)
+        validator.ensure(specForValidation, mergedConfig)
       }
     }
 

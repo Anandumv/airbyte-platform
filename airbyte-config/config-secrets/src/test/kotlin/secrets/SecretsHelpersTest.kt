@@ -804,6 +804,51 @@ internal class SecretsHelpersTest {
 
       Assertions.assertEquals(expectedJson, result)
     }
+
+    @Test
+    fun `placeholder secrets fail patterned string validation against the original spec`() {
+      val spec =
+        Jsons.jsonNode(
+          mapOf(
+            "type" to "object",
+            "required" to listOf("url"),
+            "properties" to
+              mapOf(
+                "url" to
+                  mapOf(
+                    "type" to "string",
+                    AIRBYTE_SECRET_FIELD to true,
+                    "pattern" to "^https?://.*",
+                  ),
+              ),
+          ),
+        )
+      val persistedConfig =
+        Jsons.jsonNode(
+          mapOf(
+            "url" to mapOf("_secret" to "airbyte_workspace_123_secret_456_v1"),
+          ),
+        )
+      val configWithPlaceholders =
+        SecretsHelpers.SecretReferenceHelpers.configWithTextualSecretPlaceholders(persistedConfig, spec)
+
+      Assertions.assertEquals("secret_placeholder", configWithPlaceholders.get("url").asText())
+      Assertions.assertThrows(io.airbyte.validation.json.JsonValidationException::class.java) {
+        JsonSchemaValidator().ensure(spec, configWithPlaceholders)
+      }
+
+      val specForValidation =
+        SecretsHelpers.SecretReferenceHelpers.specForConfigWithSecretPlaceholders(spec, configWithPlaceholders)
+      JsonSchemaValidator().ensure(specForValidation, configWithPlaceholders)
+
+      val invalidUpdate = Jsons.jsonNode(mapOf("url" to "not-a-url"))
+      val specForInvalidUpdate =
+        SecretsHelpers.SecretReferenceHelpers.specForConfigWithSecretPlaceholders(spec, invalidUpdate)
+      Assertions.assertEquals(spec, specForInvalidUpdate)
+      Assertions.assertThrows(io.airbyte.validation.json.JsonValidationException::class.java) {
+        JsonSchemaValidator().ensure(specForInvalidUpdate, invalidUpdate)
+      }
+    }
   }
 
   companion object {

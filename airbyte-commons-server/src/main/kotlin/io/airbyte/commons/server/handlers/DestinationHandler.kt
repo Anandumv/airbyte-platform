@@ -43,6 +43,7 @@ import io.airbyte.config.secrets.ConfigWithSecretReferences
 import io.airbyte.config.secrets.JsonSecretsProcessor
 import io.airbyte.config.secrets.SecretsHelpers.SecretReferenceHelpers.configWithTextualSecretPlaceholders
 import io.airbyte.config.secrets.SecretsHelpers.SecretReferenceHelpers.processConfigSecrets
+import io.airbyte.config.secrets.SecretsHelpers.SecretReferenceHelpers.specForConfigWithSecretPlaceholders
 import io.airbyte.config.secrets.SecretsRepositoryWriter
 import io.airbyte.config.secrets.toInlined
 import io.airbyte.data.ConfigNotFoundException
@@ -464,10 +465,11 @@ class DestinationHandler
             )
           }.orElse(updatedDestinationConfigWithSecretPlaceholders)
 
+      val specForValidation = specForConfigWithSecretPlaceholders(spec.connectionSpecification, mergedConfig)
       if (updatedDestination.isDraft == true) {
-        validator.ensurePartial(spec.connectionSpecification, mergedConfig)
+        validator.ensurePartial(specForValidation, mergedConfig)
       } else {
-        validateDestination(spec, mergedConfig)
+        validator.ensure(specForValidation, mergedConfig)
       }
     }
 

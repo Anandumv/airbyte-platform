@@ -37,6 +37,7 @@ import io.airbyte.config.WorkloadPriority
 import io.airbyte.config.WorkloadType
 import io.airbyte.config.persistence.ActorDefinitionVersionHelper
 import io.airbyte.config.secrets.SecretsHelpers.SecretReferenceHelpers.configWithTextualSecretPlaceholders
+import io.airbyte.config.secrets.SecretsHelpers.SecretReferenceHelpers.specForConfigWithSecretPlaceholders
 import io.airbyte.data.ConfigNotFoundException
 import io.airbyte.data.repositories.ActorRepository
 import io.airbyte.data.services.CatalogService
@@ -524,9 +525,10 @@ class CommandService(
         }
       }
 
+    val configWithPlaceholders = configWithTextualSecretPlaceholders(configuration, specification)
     jsonSchemaValidator.ensure(
-      specification,
-      configWithTextualSecretPlaceholders(configuration, specification),
+      specForConfigWithSecretPlaceholders(specification, configWithPlaceholders),
+      configWithPlaceholders,
     )
   }
 

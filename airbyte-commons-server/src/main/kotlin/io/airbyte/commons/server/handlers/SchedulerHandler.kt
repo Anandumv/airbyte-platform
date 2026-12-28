@@ -63,6 +63,7 @@ import io.airbyte.config.helpers.ResourceRequirementsUtils.getResourceRequiremen
 import io.airbyte.config.persistence.ActorDefinitionVersionHelper
 import io.airbyte.config.persistence.StreamResetPersistence
 import io.airbyte.config.secrets.SecretsHelpers.SecretReferenceHelpers.configWithTextualSecretPlaceholders
+import io.airbyte.config.secrets.SecretsHelpers.SecretReferenceHelpers.specForConfigWithSecretPlaceholders
 import io.airbyte.data.services.ActorDefinitionService
 import io.airbyte.data.services.CatalogService
 import io.airbyte.data.services.ConnectionService
@@ -155,9 +156,11 @@ open class SchedulerHandler
         getResourceRequirementsForJobType(sourceDef.resourceRequirements, JobTypeResourceLimit.JobType.CHECK_CONNECTION)
 
       if (source.isDraft == true) {
+        val configWithPlaceholders =
+          configWithTextualSecretPlaceholders(source.configuration, sourceVersion.spec.connectionSpecification)
         jsonSchemaValidator.ensure(
-          sourceVersion.spec.connectionSpecification,
-          configWithTextualSecretPlaceholders(source.configuration, sourceVersion.spec.connectionSpecification),
+          specForConfigWithSecretPlaceholders(sourceVersion.spec.connectionSpecification, configWithPlaceholders),
+          configWithPlaceholders,
         )
       }
       val response = synchronousSchedulerClient.createSourceCheckConnectionJob(source, sourceVersion, isCustomConnector, resourceRequirements)
@@ -238,9 +241,11 @@ open class SchedulerHandler
       val resourceRequirements =
         getResourceRequirementsForJobType(destinationDef.resourceRequirements, JobTypeResourceLimit.JobType.CHECK_CONNECTION)
       if (destination.isDraft == true) {
+        val configWithPlaceholders =
+          configWithTextualSecretPlaceholders(destination.configuration, destinationVersion.spec.connectionSpecification)
         jsonSchemaValidator.ensure(
-          destinationVersion.spec.connectionSpecification,
-          configWithTextualSecretPlaceholders(destination.configuration, destinationVersion.spec.connectionSpecification),
+          specForConfigWithSecretPlaceholders(destinationVersion.spec.connectionSpecification, configWithPlaceholders),
+          configWithPlaceholders,
         )
       }
       val response =
